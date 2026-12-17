@@ -96,55 +96,55 @@ jobs:
   # --------------------------------------------------
   # 3. Build macOS backend (x86_64 + arm64)
   # --------------------------------------------------
-  build-macos:
-    name: Build macOS backend (${{ matrix.target }})
-    needs: build-frontend
-    runs-on: macos-latest
-
-    strategy:
-      matrix:
-        target:
-          - x86_64-apple-darwin
-          - aarch64-apple-darwin
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download frontend dist
-        uses: actions/download-artifact@v4
-        with:
-          name: frontend-dist
-          path: dist
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build backend
-        run: cargo build -p server --release --target ${{ matrix.target }}
-
-      - name: Package binary
-        run: |
-          mkdir -p artifacts
-          cp target/${{ matrix.target }}/release/${{ env.BIN_NAME }} \
-             artifacts/${{ env.BIN_NAME }}-${{ matrix.target }}
-
-      - name: Upload macOS binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.BIN_NAME }}-${{ matrix.target }}
-          path: artifacts/*
+#   build-macos:
+#     name: Build macOS backend (${{ matrix.target }})
+#     needs: build-frontend
+#     runs-on: macos-latest
+#
+#     strategy:
+#       matrix:
+#         target:
+#           - x86_64-apple-darwin
+#           - aarch64-apple-darwin
+#
+#     steps:
+#       - uses: actions/checkout@v4
+#
+#       - name: Download frontend dist
+#         uses: actions/download-artifact@v4
+#         with:
+#           name: frontend-dist
+#           path: dist
+#
+#       - name: Install Rust
+#         uses: dtolnay/rust-toolchain@stable
+#         with:
+#           targets: ${{ matrix.target }}
+#
+#       - name: Cargo cache
+#         uses: Swatinem/rust-cache@v2
+#
+#       - name: Build backend
+#         run: cargo build -p server --release --target ${{ matrix.target }}
+#
+#       - name: Package binary
+#         run: |
+#           mkdir -p artifacts
+#           cp target/${{ matrix.target }}/release/${{ env.BIN_NAME }} \
+#              artifacts/${{ env.BIN_NAME }}-${{ matrix.target }}
+#
+#       - name: Upload macOS binary
+#         uses: actions/upload-artifact@v4
+#         with:
+#           name: ${{ env.BIN_NAME }}-${{ matrix.target }}
+#           path: artifacts/*
 
   # --------------------------------------------------
   # 4. Create GitHub Release
   # --------------------------------------------------
   release:
     name: Publish GitHub Release
-    needs: [build-linux, build-macos]
+    needs: [build-linux]
     runs-on: ubuntu-latest
 
     steps:
