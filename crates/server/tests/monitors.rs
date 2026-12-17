@@ -186,6 +186,7 @@ mod tests {
                 oauth_redirect_url: String::from("https://example.com/callback"),
                 jwt_secret: String::from("jwt_secret"),
                 sweep_interval_seconds: 60,
+                stats_interval_seconds: 300,
                 monitor_checks_retention_days: 180,
             },
             monitors: Arc::new(monitors_mock),

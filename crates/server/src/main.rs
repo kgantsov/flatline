@@ -16,7 +16,7 @@ use server::sweeper::run_sweeper;
 use server::{AppState, build_router};
 use shared::models::MonitorStats;
 use sqlx::SqlitePool;
-use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -65,7 +65,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let opts = SqliteConnectOptions::from_str(&config.database_url)?
         .create_if_missing(true)
-        .pragma("foreign_keys", "ON");
+        .pragma("foreign_keys", "ON")
+        // WAL, not the `delete` default. In delete mode every write
+        // transaction creates a rollback journal, fsyncs it, writes the
+        // database, fsyncs that, then unlinks the journal and fsyncs the
+        // directory — and readers block writers throughout. This service
+        // writes a row per check and reads constantly from the API and the
+        // status pages, which is the workload WAL exists for: readers no
+        // longer block the writer, and a commit appends instead of
+        // round-tripping a journal file.
+        .journal_mode(SqliteJournalMode::Wal)
+        // NORMAL rather than FULL, which is the usual companion to WAL: the
+        // WAL is fsynced at checkpoints rather than on every commit. The
+        // exposure is losing the most recent transactions on power loss — not
+        // corruption — and for latency samples that is an easy trade. FULL
+        // would put an fsync back on every check and undo most of the gain.
+        .synchronous(SqliteSynchronous::Normal);
     let pool = SqlitePool::connect_with(opts).await?;
     sqlx::migrate!("../../migrations").run(&pool).await?;
     info!("Database migrations applied");

@@ -140,6 +140,13 @@ impl MonitorWorker {
         let interval_secs = Duration::from_secs(self.monitor.interval as u64);
         let mut interval = time::interval_at(time::Instant::now() + interval_secs, interval_secs);
 
+        // Statistics are recomputed on their own cadence, not after every
+        // check. See `Config::stats_interval_seconds` for why: the 90-day
+        // percentile sorts every row in the window, and doing that per check
+        // was this service's entire CPU cost.
+        let stats_secs = Duration::from_secs(self.state.config.stats_interval_seconds);
+        let mut stats_interval = time::interval_at(time::Instant::now() + stats_secs, stats_secs);
+
         let status = Arc::clone(&self.status);
         let state = self.state.clone();
 
@@ -150,6 +157,18 @@ impl MonitorWorker {
                 tokio::select! {
                     _ = token.cancelled() => break,
                     _ = interval.tick() => {}
+                    _ = stats_interval.tick() => {
+                        if let Err(err) = Self::update_stats(&state, &monitor).await {
+                            warn!(
+                                "Failed to update stats for monitor {} {}: {}",
+                                monitor.id, monitor.name, err
+                            );
+                        }
+                        // Back to waiting: a stats refresh is not a check, and
+                        // running one here would make the check interval
+                        // irregular.
+                        continue;
+                    }
                 }
                 tokio::select! {
                     _ = token.cancelled() => break,
@@ -158,29 +177,42 @@ impl MonitorWorker {
                             "Monitor {} {} check result: {:?}", monitor.id, monitor.name, res.status,
                         );
 
-                        if let Err(err) = Self::record_result(
+                        let changed = match Self::record_result(
                             &state,
                             &monitor,
                             Arc::clone(&status),
                             &res,
                             &mut consecutive_failures
                         ).await {
+                            Ok(changed) => changed,
+                            Err(err) => {
                                 warn!(
                                     "Failed to record check result for monitor {} {}: {}",
                                     monitor.id,
                                     monitor.name,
                                     err
                                 );
+                                false
+                            }
                         };
 
-                        if let Err(err) = Self::update_stats(&state, &monitor).await {
+                        // Only when the monitor actually changed state: that
+                        // is the one moment the numbers move discontinuously,
+                        // and leaving a stale figure on screen until the next
+                        // tick would be visible. Between transitions another
+                        // check moves a 90-day percentage by less than a
+                        // thousandth of a percent, which is what makes the
+                        // timer above sufficient for everything else.
+                        if changed
+                            && let Err(err) = Self::update_stats(&state, &monitor).await
+                        {
                             warn!(
                                 "Failed to update stats for monitor {} {}: {}",
                                 monitor.id,
                                 monitor.name,
                                 err
                             );
-                        };
+                        }
                     }
                 }
             }
@@ -256,13 +288,20 @@ impl MonitorWorker {
         Ok(())
     }
 
+    /// Records one check, returning whether the monitor changed state.
+    ///
+    /// The caller needs that answer to decide whether to recompute statistics:
+    /// uptime and downtime only move discontinuously when an incident opens or
+    /// resolves. Taken from `validate_check_result`, which already derives it
+    /// and accounts for the retry threshold — a naive before/after comparison
+    /// of the status would not.
     async fn record_result(
         state: &AppState,
         monitor: &Monitor,
         status: Arc<Mutex<Status>>,
         res: &CheckOutcome,
         consecutive_failures: &mut u32,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let check_status = match res.status {
             Status::Up => shared::models::MonitorCheckStatus::Up,
             Status::Down | Status::Unknown => shared::models::MonitorCheckStatus::Down,
@@ -297,6 +336,7 @@ impl MonitorWorker {
 
         let (went_down, went_up) =
             Self::validate_check_result(monitor, status, res, consecutive_failures);
+        let changed = went_down || went_up;
 
         if went_down {
             info!("Monitor went Down: {} {}", monitor.id, monitor.name);
@@ -344,7 +384,7 @@ impl MonitorWorker {
             }
         }
 
-        Ok(())
+        Ok(changed)
     }
 
     fn validate_check_result(
