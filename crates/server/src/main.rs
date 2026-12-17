@@ -80,7 +80,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // exposure is losing the most recent transactions on power loss — not
         // corruption — and for latency samples that is an easy trade. FULL
         // would put an fsync back on every check and undo most of the gain.
-        .synchronous(SqliteSynchronous::Normal);
+        .synchronous(SqliteSynchronous::Normal)
+        // Caps the WAL file on disk at 16 MB.
+        //
+        // Needed because a WAL does **not** shrink on its own. Auto-checkpoint
+        // copies frames back into the database and resets the WAL to write
+        // from the start again, but it reuses the space rather than returning
+        // it — so the file parks at its high-water mark for the life of the
+        // process. Migrating the index over the whole table in one transaction
+        // set that mark at 116 MB, and it stayed there: 116 MB of disk, and
+        // slower reads, since every reader consults the WAL index before the
+        // main file.
+        //
+        // With a limit, each checkpoint trims anything above it. 16 MB is
+        // comfortably more than this service's ordinary write volume — a row
+        // per check — so the limit only bites after something unusual, which
+        // is exactly when it should.
+        .pragma("journal_size_limit", "16777216");
     let pool = SqlitePool::connect_with(opts).await?;
     sqlx::migrate!("../../migrations").run(&pool).await?;
     info!("Database migrations applied");
